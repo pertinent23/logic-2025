@@ -1,0 +1,137 @@
+\documentclass[a4paper, 11pt]{article}
+
+% --- UNIVERSAL PREAMBLE BLOCK ---
+\usepackage[a4paper, top=2cm, bottom=2cm, left=2cm, right=2cm]{geometry}
+\usepackage{fontspec}
+
+\usepackage[english, bidi=basic, provide=*]{babel}
+\babelprovide[import, onchar=ids fonts]{english}
+
+% Set default/Latin font to Sans Serif (better for technical reports)
+\babelfont{rm}{Noto Sans}
+
+% Math packages
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+
+% Lists
+\usepackage{enumitem}
+\setlist[itemize]{label=-, noitemsep, topsep=2pt}
+\setlist[enumerate]{noitemsep, topsep=2pt}
+
+% Title parameters
+\title{\textbf{Logic for Computer Science: Knight's Tour Project}}
+\author{Student ID: sXXXXXX}
+\date{October 2025}
+
+\begin{document}
+
+\maketitle
+
+\section{Introduction}
+The objective of this project is to model and solve the Knight's Tour problem using Propositional Logic and a SAT solver (Glucose3). The problem consists of finding a sequence of moves for a knight on an $M \times N$ chessboard such that every cell is visited exactly once. This is a Hamiltonian path problem on the graph of valid knight moves. We encode this problem into Conjunctive Normal Form (CNF) to leverage the efficiency of modern SAT solvers.
+
+\section{Question 1: SAT Encoding}
+To translate the problem into a format accepted by the SAT solver (DIMACS), we must define boolean variables and map them to integers.
+
+\subsection{Variables and Mapping}
+We define the proposition variable $X_{r,c,t}$ as \textbf{true} if and only if the knight is located at row $r$, column $c$ at time step $t$.
+\begin{itemize}
+    \item $0 \le r < M$, $0 \le c < N$ (Spatial coordinates)
+    \item $0 \le t < M \times N$ (Temporal sequence)
+\end{itemize}
+Since SAT solvers require variables to be positive integers starting from 1, we use the following bijective mapping function:
+\[ V(r,c,t) = t \cdot (M \cdot N) + r \cdot N + c + 1 \]
+This ensures a unique integer ID for every possible state of the knight.
+
+\subsection{Logical Constraints}
+We enforce four fundamental rules to ensure the path is a valid Knight's Tour.
+
+\paragraph{1. Spatial Uniqueness (One cell at a time)}
+At any given time $t$, the knight must be in exactly one cell. This is decomposed into two parts:
+\begin{itemize}
+    \item \textit{Existence:} The knight must be somewhere.
+    \[ \bigvee_{r=0}^{M-1} \bigvee_{c=0}^{N-1} X_{r,c,t} \quad \forall t \]
+    \item \textit{Uniqueness:} The knight cannot be in two places $A$ and $B$ simultaneously.
+    \[ \neg X_{r,c,t} \lor \neg X_{r',c',t} \quad \forall t, \forall (r,c) \neq (r',c') \]
+\end{itemize}
+
+\paragraph{2. Temporal Uniqueness (Each cell visited once)}
+Every cell on the board must be visited exactly once during the tour.
+\begin{itemize}
+    \item \textit{Existence:} Each cell must be visited at least once.
+    \[ \bigvee_{t=0}^{MN-1} X_{r,c,t} \quad \forall r, c \]
+    \item \textit{Uniqueness:} A cell cannot be visited at two different times $t_1$ and $t_2$.
+    \[ \neg X_{r,c,t_1} \lor \neg X_{r,c,t_2} \quad \forall (r,c), \forall t_1 \neq t_2 \]
+\end{itemize}
+
+\paragraph{3. Valid Knight Moves}
+This is the core constraint. If the knight is at $(r,c)$ at time $t$, it implies that at time $t+1$, it must be located at one of the valid neighbors $\mathcal{N}(r,c)$ defined by the "L-shape" moves.
+\[ X_{r,c,t} \implies \bigvee_{(r',c') \in \mathcal{N}(r,c)} X_{r',c',t+1} \]
+To express $A \implies B$ in CNF, we use the equivalence $\neg A \lor B$:
+\[ \neg X_{r,c,t} \lor \left( \bigvee_{(r',c') \in \mathcal{N}(r,c)} X_{r',c',t+1} \right) \quad \forall t < MN-1 \]
+
+\paragraph{4. Initial Position}
+To fix the starting point, we add a unit clause:
+\[ X_{i_0, j_0, 0} \]
+
+\section{Question 2: Efficiency and Complexity}
+For an $8 \times 8$ board ($N_{cells}=64$), the problem size grows significantly.
+\begin{itemize}
+    \item \textbf{Pairwise Encoding Cost:} The "At Most One" constraints use a pairwise encoding, generating $O(k^2)$ clauses for $k$ variables. For temporal uniqueness, $k=64$, resulting in $\approx 2000$ clauses per cell. While theoretically expensive compared to linear encodings (like Sinz's), modern solvers like Glucose handle this manageable number of clauses efficiently via unit propagation.
+    \item \textbf{Redundant Clauses:} We explored adding redundant clauses to guide the solver, such as explicitly forbidding invalid moves ($\neg X_{r,c,t} \lor \neg X_{invalid, t+1}$). However, we found that the positive implication constraint (Section 1.2.3) is sufficiently strong: if $X_{r,c,t}$ is true, the solver is forced to pick a valid neighbor. If no valid neighbor is available (e.g., all visited), the branch closes immediately.
+\end{itemize}
+
+\section{Question 3: Counting Solutions}
+To count all solutions for a $3 \times 4$ board, we cannot simply run the solver once. We use a loop with \textbf{Blocking Clauses}.
+
+\paragraph{Methodology:}
+A SAT solver returns a single satisfying assignment (model) $M$. To find the next solution, we must invalidate $M$.
+The model $M$ is a conjunction of literals $L_1 \land L_2 \dots$. To ban it, we add the clause $\neg(L_1 \land L_2 \dots)$, which simplifies to $(\neg L_1 \lor \neg L_2 \dots)$.
+Since our variables represent the path, we specifically block the sequence of positions found.
+\begin{algorithmic}[1]
+\State $count \gets 0$
+\While{$SAT(\phi)$ is true}
+    \State $M \gets \text{current true variables representing the path}$
+    \State $count \gets count + 1$
+    \State $\phi \gets \phi \land (\bigvee_{v \in M} \neg v)$ \Comment{Add Blocking Clause}
+\EndWhile
+\end{algorithmic}
+
+\section{Question 4: Symmetries}
+For the $3 \times 4$ board, many solutions are essentially identical under rotation or reflection. We classify solutions into equivalence classes under the symmetry group $G = \{Id, \sigma_{Horiz}, \sigma_{Vert}, \sigma_{Rot180}\}$.
+
+\paragraph{Formal Transformations:}
+Given a solution path $S = [pos_0, pos_1, \dots, pos_k]$ where $pos_t = (r,c)$:
+\begin{itemize}
+    \item $\sigma_{Horiz}(r, c) = (M-1-r, c)$
+    \item $\sigma_{Vert}(r, c) = (r, N-1-c)$
+    \item $\sigma_{Rot180}(r, c) = (M-1-r, N-1-c)$
+\end{itemize}
+
+\paragraph{Logic:}
+We do not encode symmetries into the CNF, as this is complex and error-prone. Instead, we filter \textit{post-hoc}:
+1. Collect all raw solutions.
+2. For each solution, generate its 3 symmetric variations.
+3. Store solutions in a \texttt{Set} of canonical forms (e.g., the lexicographically smallest path among the variations). The size of this set is the answer.
+
+\section{Question 5: Uniqueness and Fairness}
+We aim to find a minimal set of "checkpoints" (constraints) that forces a unique solution.
+
+\paragraph{Fairness (Randomization):}
+The problem asks that the output constraints should not always lead to the same solution $S$. To achieve this, we first solve the original problem to find a \textit{random} initial solution $S_{ref}$ (or we shuffle the constraints derived from it).
+
+\paragraph{Greedy Minimization Algorithm:}
+We start with a set of constraints $C$ that describes the entire path of $S_{ref}$. This set guarantees uniqueness but is not minimal.
+We iterate through $C$ in random order. For each constraint $c \in C$:
+\begin{enumerate}
+    \item Temporarily remove $c$.
+    \item Ask the SAT solver: "Does there exist a solution $S'$ such that $S' \neq S_{ref}$ but $S'$ still satisfies $C \setminus \{c\}$?"
+    \item If \textbf{YES} (SAT), then $c$ was preventing this alternative solution $S'$. Therefore, $c$ is \textbf{necessary}. We put it back.
+    \item If \textbf{NO} (UNSAT), then $S_{ref}$ is still unique without $c$. Therefore, $c$ is \textbf{redundant}. We discard it.
+\end{enumerate}
+This ensures that the final list is a local minimum: removing any further constraint would destroy the uniqueness property.
+
+\end{document}
